@@ -38,6 +38,7 @@ import {
   reorderImages,
   updateImageAltText,
   validateFileResolution,
+  shrinkImageForUpload,
   readImageDimensions,
   type ImageOutRaw,
   type SaveIntent,
@@ -1506,7 +1507,9 @@ function MediaSection({
         if (problem) {
           rejected.push({ id: uid(), message: `${file.name}: ${problem}` });
         } else {
-          valid.push(file);
+          // Shrunk here, at pick time, not at upload: crop boxes are in source
+          // pixels, so the crop editor and the stored original must agree.
+          valid.push(await shrinkImageForUpload(file));
         }
       }
       if (rejected.length) setRejectedFiles(rejected);
