@@ -21,6 +21,11 @@ on:
         description: "Image tag to deploy (leave empty to build from HEAD)"
         required: false
         default: ""
+      skip_predeploy_backup:
+        description: "EMERGENCY ONLY: skip the pre-deploy off-site DB backup gate. Migrations then run with no fresh off-site copy."
+        type: boolean
+        required: false
+        default: false
 
 concurrency:
   group: production-deploy
@@ -320,12 +325,14 @@ jobs:
           MONITORING_PASSWORD: ${{ secrets.MONITORING_PASSWORD }}
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          # Only a manual dispatch with the box ticked sets this; push deploys always run the gate.
+          SKIP_PREDEPLOY_BACKUP: ${{ (github.event_name == 'workflow_dispatch' && inputs.skip_predeploy_backup) && '1' || '0' }}
         with:
           host: ${{ secrets.SSH_HOST }}
           port: ${{ secrets.SSH_PORT || 22 }}
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
-          envs: BACKEND_IMAGE,STOREFRONT_IMAGE,ADMIN_IMAGE,IMAGE_TAG,GHCR_USERNAME,GHCR_TOKEN,GIT_COMMIT_SHA,GIT_COMMIT_AUTHOR,REDIS_PASSWORD,REDIS_UI_USERNAME,REDIS_UI_PASSWORD,DOZZLE_USERNAME,DOZZLE_PASSWORD,RESEND_API_KEY,RESEND_FROM_EMAIL,RESEND_TO_EMAIL,GRAFANA_USERNAME,GRAFANA_PASSWORD,GLITCHTIP_DB_PASSWORD,GLITCHTIP_SECRET_KEY,GLITCHTIP_DSN,GLITCHTIP_FRONTEND_DSN,MONITORING_USERNAME,MONITORING_PASSWORD,GOOGLE_CLIENT_ID,GOOGLE_CLIENT_SECRET
+          envs: BACKEND_IMAGE,STOREFRONT_IMAGE,ADMIN_IMAGE,IMAGE_TAG,GHCR_USERNAME,GHCR_TOKEN,GIT_COMMIT_SHA,GIT_COMMIT_AUTHOR,REDIS_PASSWORD,REDIS_UI_USERNAME,REDIS_UI_PASSWORD,DOZZLE_USERNAME,DOZZLE_PASSWORD,RESEND_API_KEY,RESEND_FROM_EMAIL,RESEND_TO_EMAIL,GRAFANA_USERNAME,GRAFANA_PASSWORD,GLITCHTIP_DB_PASSWORD,GLITCHTIP_SECRET_KEY,GLITCHTIP_DSN,GLITCHTIP_FRONTEND_DSN,MONITORING_USERNAME,MONITORING_PASSWORD,GOOGLE_CLIENT_ID,GOOGLE_CLIENT_SECRET,SKIP_PREDEPLOY_BACKUP
           timeout: 600s
           command_timeout: 10m
           script: |
@@ -408,6 +415,7 @@ jobs:
             export GRAFANA_USERNAME GRAFANA_PASSWORD GLITCHTIP_DB_PASSWORD GLITCHTIP_SECRET_KEY
             export GLITCHTIP_DSN GLITCHTIP_FRONTEND_DSN
             export MONITORING_USERNAME MONITORING_PASSWORD
+            export SKIP_PREDEPLOY_BACKUP
 
             "${APP_DIR}/scripts/deploy.sh" "${IMAGE_TAG}"
 
