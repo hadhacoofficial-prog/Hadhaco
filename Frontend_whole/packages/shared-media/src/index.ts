@@ -30,3 +30,4 @@ export {
   uploadImage,
 } from "./mediaApi";
 export type { ImageOutRaw } from "./mediaApi";
+export { shrinkImageForUpload } from "./shrinkImage";

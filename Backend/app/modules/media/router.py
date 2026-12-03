@@ -46,6 +46,25 @@ _perflog = structlog.get_logger("perf.media")
 # ─────────────────────────────────────────────────────────────
 
 
+_UPLOAD_IDEM_PREFIX = "media:upload:"
+_UPLOAD_IDEM_TTL_SECONDS = 600
+
+
+async def _find_completed_upload(db: AsyncSession, redis: aioredis.Redis, key: str):
+    """The image a previous attempt with this idempotency key created, if any.
+
+    Best-effort: a Redis failure or a deleted/missing image just means the
+    upload proceeds normally."""
+    try:
+        image_id = await redis.get(key)
+        if not image_id:
+            return None
+        return await _image_repo.get_image(db, uuid.UUID(image_id))
+    except Exception:  # noqa: BLE001
+        _perflog.warning("upload_idempotency_lookup_failed", key=key)
+        return None
+
+
 async def _get_image_or_404(db: AsyncSession, image_id: uuid.UUID):
     image = await _image_repo.get_image(db, image_id)
     if not image:
@@ -124,6 +143,10 @@ async def upload_universal_image(
     # real geometry — skips generating-then-discarding a default-centered
     # variant set for every fresh upload (docs audit HP-5).
     skip_initial_generation: bool = False,
+    # One id per logical upload, reused by the client when it retries after a
+    # dropped connection. If the first attempt actually completed and only the
+    # response was lost, the retry gets that image back instead of a duplicate.
+    client_upload_id: uuid.UUID | None = None,
     db: AsyncSession = Depends(get_db),
     redis: aioredis.Redis = Depends(get_redis),
     admin=Depends(require_admin),
@@ -135,6 +158,20 @@ async def upload_universal_image(
 
     def _mark(label: str) -> None:
         _phases.append((label, (time.perf_counter() - _t_total) * 1000))
+
+    idem_key = (
+        f"{_UPLOAD_IDEM_PREFIX}{admin.id}:{client_upload_id}"
+        if client_upload_id
+        else None
+    )
+    if idem_key:
+        existing = await _find_completed_upload(db, redis, idem_key)
+        if existing is not None:
+            return created(
+                ImageOut.from_image(existing),
+                ResponseCode.UNIVERSAL_IMAGE_UPLOADED,
+                "Image uploaded successfully",
+            )
 
     file_bytes = await file.read()
     _mark("read_file")
@@ -156,6 +193,12 @@ async def upload_universal_image(
     except UniversalImageServiceError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     _mark("upload_service")
+
+    if idem_key:
+        try:
+            await redis.set(idem_key, str(image.id), ex=_UPLOAD_IDEM_TTL_SECONDS)
+        except Exception:  # noqa: BLE001 — dedupe is best-effort, never fail the upload
+            _perflog.warning("upload_idempotency_store_failed", key=idem_key)
 
     await _bust_cache_for(owner_type, redis)
     _mark("cache_bust")

@@ -1,4 +1,4 @@
-import { api } from "@hadha/shared-api";
+import { api, isApiError } from "@hadha/shared-api";
 import type { Breakpoint, CropGeometry, ImageBundle } from "@hadha/shared-types";
 
 /**
@@ -16,6 +16,11 @@ import type { Breakpoint, CropGeometry, ImageBundle } from "@hadha/shared-types"
 export function bustCacheUrl(url: string): string {
   return `${url}${url.includes("?") ? "&" : "?"}cb=${Date.now()}`;
 }
+
+/** Per-attempt cap: the shared client's 20s default cut off slow multipart uploads (~10s per image on a weak uplink). */
+const UPLOAD_TIMEOUT_MS = 120_000;
+const UPLOAD_MAX_ATTEMPTS = 3;
+const UPLOAD_RETRY_DELAY_MS = 1_500;
 
 /** Raw shape of Backend/app/modules/media/schemas.py's ImageVariantOut/ImageOut (snake_case). */
 interface ImageVariantOutRaw {
@@ -128,11 +133,29 @@ export async function uploadImage(params: {
   ownerType: string;
   ownerId?: string;
 }): Promise<ImageOutRaw> {
-  const form = new FormData();
-  form.append("file", params.file);
-  const search = new URLSearchParams({ owner_type: params.ownerType });
+  // Same id on every retry so the server returns the first attempt's image if
+  // it already completed (only the response was lost) rather than duplicating it.
+  const search = new URLSearchParams({
+    owner_type: params.ownerType,
+    client_upload_id: crypto.randomUUID(),
+  });
   if (params.ownerId) search.set("owner_id", params.ownerId);
-  return api.upload<ImageOutRaw>(`/admin/media/${params.presetId}/upload?${search}`, form);
+  const path = `/admin/media/${params.presetId}/upload?${search}`;
+
+  for (let attempt = 1; ; attempt++) {
+    // A fresh FormData per attempt: a failed request may have consumed the body.
+    const form = new FormData();
+    form.append("file", params.file);
+    try {
+      return await api.upload<ImageOutRaw>(path, form, { timeoutMs: UPLOAD_TIMEOUT_MS });
+    } catch (err) {
+      // Retry only connection-level failures (dropped/slow uplink). HTTP errors
+      // such as 4xx validation or 5xx are returned to the caller unchanged.
+      const transient = isApiError(err) && (err.kind === "network" || err.kind === "timeout");
+      if (!transient || attempt >= UPLOAD_MAX_ATTEMPTS) throw err;
+      await new Promise((resolve) => setTimeout(resolve, UPLOAD_RETRY_DELAY_MS * attempt));
+    }
+  }
 }
 
 /** PATCH /admin/media/{image_id}/crop */
